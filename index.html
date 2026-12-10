@@ -59,6 +59,10 @@ td.num,th.num{text-align:right;white-space:nowrap} tr.sub td{background:#f6efe4;
 .scroll tr.sub td:first-child{background:#f6efe4} .scroll tr.total td:first-child{background:var(--vino)} h2{font-size:18px;color:var(--vino);margin:16px 0 8px}
 .tabs{display:flex;gap:6px;margin:0 0 12px} .tabs button{flex:1;border:1px solid var(--vino);background:var(--papel);color:var(--vino);border-radius:10px;padding:10px;font-weight:700;min-height:44px}
 .tabs button.on{background:var(--vino);color:#fff}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#1d3b2a;color:#fff;padding:12px 18px;border-radius:10px;font-weight:700;opacity:0;pointer-events:none;transition:opacity .25s;z-index:9;max-width:90vw;text-align:center} #toast.ver{opacity:1}
+.falta-l{display:block;width:100%;margin-top:8px;background:none;border:0;color:var(--vino);text-decoration:underline;font:inherit;font-size:14px;padding:10px 0;text-align:left;min-height:44px}
+.formf label{display:block;font-size:14px;color:var(--suave);margin:0 0 10px} .formf input,.formf select{display:block;width:100%;margin-top:4px;padding:12px;border:1px solid var(--linea);border-radius:8px;background:#fff;font:inherit;font-size:16px;color:var(--tinta)}
+.pied{font-size:13px;color:var(--suave);text-align:center;margin:18px 0 0;line-height:1.5} .pied.viejo{color:var(--crit)}
 #carga{text-align:center;color:var(--suave);padding:40px 0}
 @media(max-width:520px){.dias input{font-size:12px;padding:6px 1px}}
 </style>
@@ -69,12 +73,13 @@ td.num,th.num{text-align:right;white-space:nowrap} tr.sub td{background:#f6efe4;
 <footer id="pie" hidden><div class="tot">Total<b id="tot">0 kg</b></div><button class="btn" id="guardar">Guardar</button></footer>
 <script>
 "use strict";
-/* Estimaciones Agrónomos C&L — v1.8. Una sola página: el agrónomo ingresa la estimación del día siguiente y el bisemanal
+/* Estimaciones Agrónomos C&L — v2.0. Una sola página: el agrónomo ingresa la estimación del día siguiente y el bisemanal
    desde el celular; Producción ve el consolidado y quién falta. Datos en listas de SharePoint del sitio Producción Agrícola. */
 const CFG={clientId:'10fd9db5-58cc-4b64-b3a9-ad33ab097b51',tenantId:'5946134b-9789-4d13-86c4-e01684301b6a',scopes:['Sites.ReadWrite.All','User.Read'],
   sitio:'https://cylfruit.sharepoint.com/sites/ProduccinAgrcola'};
 // lista → columna con el JSON. AG_Asignaciones es la del Mantenedor de Agrónomos (columnas Agronomo, NombreComercial, CSG).
 const LISTAS={AG_Catalogo:'Valor',AG_Registros:'Valor',AG_Config:'Valor'};
+const VERSION='2.0';
 const DEMO=/[?&]demo\b/.test(location.search);
 const DIAS=['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'];
 const J=(t,d)=>{try{return t?JSON.parse(t):d}catch(e){return d}};
@@ -93,6 +98,8 @@ function semIso(d){const x=new Date(Date.UTC(d.getFullYear(),d.getMonth(),d.getD
   const y=x.getUTCFullYear();return y+'-W'+String(Math.ceil(((x-Date.UTC(y,0,1))/864e5+1)/7)).padStart(2,'0')}
 const fechaLarga=d=>d.toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long'});
 
+const espera=ms=>new Promise(r=>setTimeout(r,ms));
+const msjHttp=(st,m)=>st===401?'La sesión venció. Toca «Salir» y vuelve a entrar.':st===403?'Tu cuenta no tiene permiso en el sitio Producción Agrícola (acceso denegado). Pide a Producción que te agregue.':st===404?'No se encontró la lista en SharePoint. Avísale a Producción.':[429,502,503,504].includes(st)?'SharePoint está ocupado en este momento. Espera un minuto y vuelve a intentar.':'Error '+st+(m?': '+m:'');
 /* ---------- SharePoint por Microsoft Graph, con la cuenta Microsoft de cada persona ---------- */
 const Nube={_m:null,_c:null,_sid:null,_l:null,
   async msal(){if(this._m)return this._m;if(!window.msal)throw new Error('No se cargó la librería de inicio de sesión.');
@@ -104,10 +111,19 @@ const Nube={_m:null,_c:null,_sid:null,_l:null,
   async salir(){const m=await this.msal();await m.logoutRedirect({account:this._c})},
   async token(){const m=await this.msal();try{return (await m.acquireTokenSilent({scopes:CFG.scopes,account:this._c})).accessToken}
     catch(e){await m.acquireTokenRedirect({scopes:CFG.scopes,account:this._c});return new Promise(()=>{})}},
-  async g(path,{method='GET',body,headers={}}={}){const url=path.startsWith('http')?path:'https://graph.microsoft.com/v1.0'+path;
-    const h={Authorization:'Bearer '+await this.token(),Accept:'application/json',...headers};if(body!==undefined)h['Content-Type']='application/json';
-    const r=await fetch(url,{method,headers:h,body:body===undefined?undefined:JSON.stringify(body)});if(r.status===204)return null;
-    const t=await r.text(),j=J(t,null);if(!r.ok){const e=new Error((j&&j.error&&j.error.message)||('Error '+r.status));e.status=r.status;throw e}return j},
+  async g(path,{method='GET',body,headers={}}={}){const url=path.startsWith('http')?path:'https://graph.microsoft.com/v1.0'+path;let ult=null;
+    // Reintenta solo lo que es seguro repetir: lecturas y cambios sobre un ítem que ya existe; una creación solo si SharePoint avisó que no la procesó
+    for(let i=0;i<3;i++){let r;
+      const h={Authorization:'Bearer '+await this.token(),Accept:'application/json',...headers};if(body!==undefined)h['Content-Type']='application/json';
+      try{r=await fetch(url,{method,headers:h,body:body===undefined?undefined:JSON.stringify(body)})}
+      catch(e){ult=new Error('Sin conexión a internet o con señal muy débil. Lo que escribiste queda guardado en este teléfono; vuelve a intentar cuando tengas señal.');ult.red=true;
+        if(method==='POST')throw ult;await espera(900*(i+1));continue}
+      if(r.status===204)return null;
+      const t=await r.text(),j=J(t,null);if(r.ok)return j;
+      const e=new Error(msjHttp(r.status,(j&&j.error&&j.error.message)||''));e.status=r.status;
+      if([429,502,503,504].includes(r.status)&&i<2){ult=e;await espera(Math.min(8000,(Number(r.headers.get('Retry-After'))||i+1)*1000));continue}
+      throw e}
+    throw ult},
   async sid(){if(this._sid)return this._sid;const m=/^https:\/\/([^\/]+)(\/.*)?$/.exec(CFG.sitio);this._sid=(await this.g(`/sites/${m[1]}:${m[2]||'/'}`)).id;return this._sid},
   async listas(){if(this._l)return this._l;const sid=await this.sid(),j=await this.g(`/sites/${sid}/lists?$select=id,displayName&$top=200`),l={};
     for(const x of j.value)l[x.displayName]=x.id;
@@ -120,6 +136,9 @@ const Nube={_m:null,_c:null,_sid:null,_l:null,
   async asignaciones(){const sid=await this.sid(),lid=(await this.listas()).AG_Asignaciones,out=[];
     let url=`/sites/${sid}/lists/${lid}/items?$expand=fields($select=Title,Agronomo,NombreComercial,CSG,Supervisor)&$top=999`;
     while(url){const j=await this.g(url);for(const it of j.value){const f=it.fields||{};if(f.Title&&(f.Agronomo||f.Supervisor))out.push({p:f.Title,ag:may(f.Agronomo),sup:may(f.Supervisor),nc:f.NombreComercial||'',csg:String(f.CSG||'').trim()})}url=j['@odata.nextLink']||null}return out},
+  // Lo último guardado con ese título, leído recién de SharePoint (para no duplicar ni pisar lo que guardó otra persona)
+  async buscar(lista,titulo){const v=(await this.items(lista)).filter(x=>x.t===titulo).map(x=>({id:x.id,...(J(x.v,null)||{})}));return v.sort((a,b)=>String(b.ts||'').localeCompare(String(a.ts||'')))[0]||null},
+  async bitacora(tipo,texto){const lid=(await this.listas()).AG_Bitacora;if(!lid)return false;await this.g(`/sites/${await this.sid()}/lists/${lid}/items`,{method:'POST',body:{fields:{Title:tipo,Valor:texto}}});return true},
   async poner(lista,titulo,texto,id){const sid=await this.sid(),lid=(await this.listas())[lista],col=LISTAS[lista];
     if(id){await this.g(`/sites/${sid}/lists/${lid}/items/${id}/fields`,{method:'PATCH',body:{[col]:texto}});return id}
     return (await this.g(`/sites/${sid}/lists/${lid}/items`,{method:'POST',body:{fields:{Title:titulo,[col]:texto}}})).id}
@@ -141,12 +160,17 @@ const Memoria={_r:[],
         {p:'FRUTICOLA EJEMPLO DOS LTDA',csg:'100002',e:'CEREZAS',v:'REGINA',f,kg:3000},{p:'FRUTICOLA EJEMPLO DOS LTDA',csg:'100003',e:'CEREZAS',v:'REGINA',f,kg:2500}]}))}];
     if(l==='AG_Config')return [{id:'1',t:'usuarios',v:JSON.stringify({'demo@cylfruit.com':{ag:'AGRONOMO DEMO',rol:/rol=prod/.test(location.search)?'produccion':'agronomo'}})}];
     return this._r},
+  async buscar(l,t){const it=this._r.find(r=>r.t===t);return it?{id:it.id,...J(it.v,{})}:null},
+  async bitacora(tipo,texto){(this._b=this._b||[]).push({tipo,texto});return true},
   async poner(l,t,x,id){if(l!=='AG_Registros')return '1';let it=this._r.find(r=>r.t===t);if(!it){it={id:String(this._r.length+1),t};this._r.push(it)}it.v=x;return it.id}
 };
 const D=DEMO?Memoria:Nube;
 
 /* ---------- estado ---------- */
-const S={yo:null,rol:null,ag:null,yoAg:null,filtro:null,asig:[],cat:[],bis:[],bisTs:null,corea:new Map(),coreaTs:null,coreaFuente:'',reg:new Map(),cfgId:null,usuarios:{},vista:'inicio',sucio:false};
+const S={yo:null,rol:null,ag:null,yoAg:null,filtro:null,asig:[],cat:[],bis:[],bisTs:null,corea:new Map(),coreaTs:null,coreaFuente:'',reg:new Map(),cfgId:null,usuarios:{},vista:'inicio',sucio:false,catMeta:null};
+// Bitácora de uso, errores y avisos (lista AG_Bitacora). Nunca interrumpe: si falla, se ignora.
+async function bitacora(tipo,dato){try{return await D.bitacora(tipo,JSON.stringify({ts:new Date().toISOString(),v:VERSION,por:S.yo&&S.yo.correo,ag:S.yoAg||S.ag||'',...dato}))}catch(e){return false}}
+const hace=ts=>{if(!ts)return '';const d=new Date(ts);return d.toLocaleDateString('es-CL',{day:'numeric',month:'short'})+' '+d.toLocaleTimeString('es-CL',{hour:'2-digit',minute:'2-digit'})};
 const agronomos=()=>[...new Set(S.asig.map(a=>a.ag).filter(Boolean))].sort();
 // Supervisión: el supervisor de un productor (se asigna en la extensión) puede ver y cargar por quien lo tiene a cargo.
 // Devuelve Map agrónomo o encargado → Set de productores (clave) que yo superviso
@@ -207,14 +231,14 @@ async function cargar(){
   const pSag=DEMO?Promise.resolve(null):Promise.race([leerSAG().catch(()=>null),new Promise(r=>setTimeout(()=>r(null),9000))]);
   S.yo=await D.usuario();S.asig=await D.asignaciones();const pub=[];let pubTs=null;
   // AG_Catalogo trae dos cosas que publica el Mantenedor desde SDT: catalogo-N (productores, predios, variedades) y bisemanal-N (kilos por día del bisemanal de SDT)
-  S.cat=[];S.bis=[];S.bisTs=null;
+  S.cat=[];S.bis=[];S.bisTs=null;S.catMeta=null;
   for(const it of await D.items('AG_Catalogo')){const t=String(it.t||'');
-    if(t.startsWith('catalogo-'))S.cat.push(...J(it.v,[]));else if(t==='bisemanal-meta')S.bisTs=(J(it.v,{})||{}).ts||null;else if(t==='corea-meta')pubTs=(J(it.v,{})||{}).ts||null;else if(t.startsWith('corea-'))pub.push(...J(it.v,[]));else if(t.startsWith('bisemanal-'))S.bis.push(...J(it.v,[]))}
+    if(t==='catalogo-meta')S.catMeta=J(it.v,null);else if(t.startsWith('catalogo-'))S.cat.push(...J(it.v,[]));else if(t==='bisemanal-meta')S.bisTs=(J(it.v,{})||{}).ts||null;else if(t==='corea-meta')pubTs=(J(it.v,{})||{}).ts||null;else if(t.startsWith('corea-'))pub.push(...J(it.v,[]));else if(t.startsWith('bisemanal-'))S.bis.push(...J(it.v,[]))}
   const vivo=await pSag;
   if(vivo){S.corea=vivo;S.coreaTs=new Date().toISOString();S.coreaFuente='SAG en línea'}
   else{S.corea=new Map(pub.map(x=>[csgN(x.csg),{est:x.est,mosca:!!x.mosca}]));S.coreaTs=pubTs;S.coreaFuente=pub.length?'última copia guardada':''}
   for(const it of await D.items('AG_Config'))if(it.t==='usuarios'){S.cfgId=it.id;S.usuarios=J(it.v,{})}
-  S.reg=new Map();for(const it of await D.items('AG_Registros'))if(it.t){const d=J(it.v,null);if(d)S.reg.set(it.t,{id:it.id,...d})}
+  S.reg=new Map();for(const it of await D.items('AG_Registros'))if(it.t){const d=J(it.v,null);const ya=S.reg.get(it.t);if(d&&(!ya||String(d.ts||'')>=String(ya.ts||'')))S.reg.set(it.t,{id:it.id,...d})}   // si hubiera dos con el mismo título, vale el último guardado
   for(const it of await D.items('AG_Config'))if(it.t==='plantas'){const l=J(it.v,[]);if(Array.isArray(l)&&l.length)PLANTAS=l.map(may)}
   const u=S.usuarios[S.yo.correo];S.rol=u?u.rol:null;S.ag=u?u.ag:null;S.yoAg=S.ag;S.filtro=null;
 }
@@ -222,10 +246,13 @@ async function guardarUsuario(ag,rol){S.usuarios[S.yo.correo]={ag,rol,nombre:S.y
 
 /* ---------- pantallas ---------- */
 function marco(titulo,atras,pie){$('#titulo').textContent=titulo;$('#quien').textContent=S.rol==='produccion'?'Producción · '+(S.yo.nombre||''):(S.ag?(S.ag!==S.yoAg?S.ag+' · carga '+S.yoAg:S.ag):'C&L Fruit');
-  $('#atras').hidden=!atras;$('#pie').hidden=!pie;$('#salir').hidden=false;window.scrollTo(0,0)}
+  $('#atras').hidden=!atras;$('#atras').onclick=()=>ir('inicio');$('#pie').hidden=!pie;$('#salir').hidden=false;window.scrollTo(0,0)}
 function ir(v,arg){if(S.sucio&&!confirm('Tienes kilos sin guardar. ¿Salir sin guardar?'))return;S.sucio=false;S.vista=v;
-  ({inicio:vInicio,quien:vQuien,diaria:vDiaria,bisemanal:vBisemanal,prod:vProd,resumen:vResumen})[v](arg)}
+  ({inicio:vInicio,quien:vQuien,diaria:vDiaria,bisemanal:vBisemanal,prod:vProd,resumen:vResumen,falta:vFalta})[v](arg)}
 
+// Pie con la fecha de los datos de SDT y la versión, para saber de un vistazo si la app está al día
+function pieDatos(){const ts=S.catMeta&&S.catMeta.ts,dias=ts?(Date.now()-new Date(ts))/864e5:0,esp=[...new Set(misFilas(S.ag).map(c=>c.e))].sort();
+  return `<p class="pied${dias>3?' viejo':''}">${ts?'Productores y variedades según SDT al '+esc(hace(ts))+(dias>3?' · <b>hace más de 3 días: avísale a Producción que sincronice</b>':''):'Productores y variedades según SDT'}${esp.length?'<br>Tus especies: '+esc(esp.join(', ').toLowerCase()):''}<br>App v${VERSION}</p>`}
 function vQuien(){marco('¿Quién eres?',false,false);
   $('#m').innerHTML='<p class="aviso">Es la primera vez que entras con <b>'+esc(S.yo.correo)+'</b>. Elige tu nombre; queda guardado para las próximas veces.</p>'+
     [...new Set([...agronomos(),...S.asig.map(a=>a.sup).filter(Boolean)])].sort().map(a=>`<button class="grande" data-ag="${esc(a)}"><b>${esc(a)}</b><span>${agronomos().includes(a)?'Agrónomo o encargado':'Supervisor'}</span></button>`).join('')+
@@ -245,14 +272,17 @@ function vInicio(){if(!S.rol)return vQuien();if(S.rol==='produccion')return vPro
     `<button class="grande" id="bD"><b>Estimación de mañana</b><span>${esc(fechaLarga(man))}</span><br>${chip(d,'Falta enviar')}</button>
      <button class="grande" id="bB0"><b>Bisemanal · esta semana</b><span>Semana del ${esc(fechaLarga(s0))}</span><br>${chip(b0,'Sin cargar')}</button>
      <button class="grande" id="bB1"><b>Bisemanal · próxima semana</b><span>Semana del ${esc(fechaLarga(s1))}</span><br>${chip(b1,'Sin cargar')}</button>
-     <button class="grande" id="bR" style="border-left-color:var(--vino)"><b>Resumen general</b><span>Lo que tengo en el bisemanal y lo que he enviado, día por día</span></button>`;
+     <button class="grande" id="bR" style="border-left-color:var(--vino)"><b>Resumen general</b><span>Lo que tengo en el bisemanal y lo que he enviado, día por día</span></button>
+     <button class="grande" id="bF" style="border-left-color:var(--suave)"><b>No encuentro un productor o variedad</b><span>Busca en todo lo cargado en SDT y avisa a Producción si falta</span></button>
+     ${pieDatos()}`;
+  $('#bF').onclick=()=>ir('falta');
   $('#bR').onclick=()=>ir('resumen');
   if($('#como'))$('#como').onchange=e=>{const a=e.target.value;S.ag=a||S.yoAg;S.filtro=a?sv.get(a):null;vInicio()};
   $('#bD').onclick=()=>ir('diaria',iso(man));$('#bB0').onclick=()=>ir('bisemanal',iso(s0));$('#bB1').onclick=()=>ir('bisemanal',iso(s1))}
 
 // Formulario común. dias=1 → un kilo por fila (estimación diaria); dias=7 → un kilo por día (bisemanal)
 let PLANTAS=['LOS ROBLES','UNIFRUTTI LINDEROS'];   // plantas de proceso; la primera es la que va por defecto
-function formulario({titulo,sub,tipo,per,dias}){marco(titulo,true,true);
+function formulario({titulo,sub,tipo,per,dias,arg}){marco(titulo,true,true);
   const previo=reg(tipo,per,S.ag),val=new Map();   // clave fila → [kilos]
   const ref=dias===1?bisDia(S.ag,per):null;   // bisemanal de ese día, como referencia para la estimación diaria
   for(const f of (previo&&previo.filas)||[])val.set(kf(f.p,f.csg,f.e,f.v),dias===1?[f.kg||0]:(f.d||[]).slice(0,7));
@@ -260,9 +290,15 @@ function formulario({titulo,sub,tipo,per,dias}){marco(titulo,true,true);
   for(const f of (previo&&previo.filas)||[])if(f.pl)pls.set(kf(f.p,f.csg,f.e,f.v),f.pl);
   const plDe=k=>pls.get(k)||plsP.get(k.split('|')[0])||PLANTAS[0];   // planta de una línea: la suya o, si no se tocó, la del productor
   const plb=k=>dias===1?`<button type="button" class="plf${plDe(k)!==PLANTAS[0]?' otra':''}" data-plf="${esc(k)}">Planta: <b>${esc(plDe(k))}</b> ⇄</button>`:'';
+  // Borrador en este teléfono: lo escrito se guarda solo al teclear, por si se corta la señal, vence la sesión o se cierra la app antes de «Guardar»
+  const kb='borr|'+tipo+'|'+per+'|'+S.ag,borr=J((()=>{try{return localStorage.getItem(kb)}catch(e){return null}})(),null);let recuperado=false;
+  if(borr&&borr.val&&String(borr.ts||'')>String((previo&&previo.ts)||'')){val.clear();pls.clear();for(const[k,a]of borr.val)val.set(k,a);for(const[k,v]of borr.pls||[])pls.set(k,v);for(const[k,v]of borr.plsP||[])plsP.set(k,v);recuperado=true;S.sucio=true}
+  const borrador=()=>{try{localStorage.setItem(kb,JSON.stringify({ts:new Date().toISOString(),val:[...val],pls:[...pls],plsP:[...plsP]}))}catch(e){}};
+  const sinBorrador=()=>{try{localStorage.removeItem(kb)}catch(e){}};
   for(const P of arb)if([...val.keys()].some(k=>k.startsWith(clave(P.p)+'|')&&k.split('|')[1]))abiertoCsg.add(clave(P.p));
   const especies=[...new Set(arb.flatMap(P=>[...P.vars.values()].map(x=>x.e)))].sort();
   $('#m').innerHTML=`<p class="aviso ${previo?'ok':''}">${esc(sub)}${previo?' · ya enviado; puedes corregir y volver a guardar.':''}</p>
+    ${recuperado?'<p class="aviso crit" id="rec">Recuperé kilos que escribiste el '+esc(hace(borr.ts))+' y <b>no se alcanzaron a guardar</b>. Revísalos y toca «Guardar». <button class="btn sec" id="descartar" style="margin-top:6px;display:block">Descartar y partir de lo enviado</button></p>':''}
     ${ref?(ref.total?`<p class="aviso" style="background:#f6efe4;color:var(--tinta)">En el bisemanal tienes <b>${kg(ref.total)} kg</b> para ese día (${ref.fuente==='app'?'cargado en esta app':'según SDT'}). Aparece bajo cada variedad. <button class="btn sec" id="copiar" style="margin-top:6px;display:block">Copiar los kilos del bisemanal</button></p>`:'<p class="aviso crit">No tienes kilos en el bisemanal para ese día.</p>'):''}
     <div class="barra"><input type="search" id="q" placeholder="Buscar productor">${especies.length>1?'<select id="esp"><option value="">Todas las especies</option>'+especies.map(e=>`<option>${esc(e)}</option>`).join('')+'</select>':''}</div><div id="lista"></div>`;
   const inputs=(k)=>{const a=val.get(k)||[];return dias===1?`<input inputmode="numeric" data-k="${esc(k)}" data-i="0" value="${a[0]?kg(a[0]):''}" placeholder="kg">`:
@@ -272,36 +308,68 @@ function formulario({titulo,sub,tipo,per,dias}){marco(titulo,true,true);
   function pintar(){const q=clave($('#q').value),esp=$('#esp')?$('#esp').value:'';const abiertos=new Set([...document.querySelectorAll('details.prod[open]')].map(d=>d.dataset.p));
     $('#lista').innerHTML=arb.filter(P=>(!q||clave(P.p).includes(q))&&(!esp||[...P.vars.values()].some(x=>x.e===esp))).map(P=>{const kp=clave(P.p),porCsg=abiertoCsg.has(kp),t=totP(P);
       const filas=[...P.vars.values()].filter(x=>!esp||x.e===esp).map(x=>porCsg?x.csg.map(c=>`<div class="fila"><div class="v">${esc(x.v)}<small>CSG ${esc(c.csg)} · ${esc(c.pr)}${P.com.get(c.csg)?' · '+esc(P.com.get(c.csg)):''}${x.e==='CEREZAS'&&S.corea.size?' · Corea/Japón: '+esc(EST_COREA[estC(c.csg)]):''}</small>${rb(kf(P.p,c.csg,x.e,x.v))}${plb(kf(P.p,c.csg,x.e,x.v))}</div>${inputs(kf(P.p,c.csg,x.e,x.v))}</div>`).join('')
-        :`<div class="fila"><div class="v">${esc(x.v)}<small>${esc(x.e)}</small>${rb(kf(P.p,'',x.e,x.v))}${plb(kf(P.p,'',x.e,x.v))}</div>${inputs(kf(P.p,'',x.e,x.v))}</div>`).join('');
+        :`<div class="fila"><div class="v">${esc(x.v)}<small>${esc(x.e)}${x.csg.some(c=>c.kg)?'':' · sin estimación en SDT'}</small>${rb(kf(P.p,'',x.e,x.v))}${plb(kf(P.p,'',x.e,x.v))}</div>${inputs(kf(P.p,'',x.e,x.v))}</div>`).join('');
       const tog=P.csgs.size>1?`<label class="csgtog"><input type="checkbox" data-csg="${esc(kp)}" ${porCsg?'checked':''}> Ingresar por CSG (${P.csgs.size} predios)</label>`:'';
       const usadas=[...new Set([...pls].filter(([k])=>k.startsWith(kp+'|')).map(([,v])=>v))],plA=usadas.length?'':(plsP.get(kp)||PLANTAS[0]),selPl=dias===1?`<div class="plantas"><span class="csgcom">${[...P.com].map(([c,co])=>`CSG <b>${esc(c)}</b>${co?' · '+esc(co):''}`).join('<br>')}</span><span>Planta para todo el productor (o cámbiala por línea, tocando «Planta» bajo cada variedad)</span>${[...new Set([...PLANTAS,plA].filter(Boolean))].map(p=>`<button type="button" class="${p===plA?'on':''}" data-plb="${esc(kp)}" data-v="${esc(p)}">${esc(p)}</button>`).join('')}<button type="button" data-plb="${esc(kp)}" data-v="__otra">Otra…</button></div>`:'';
-      return `<details class="prod" data-p="${esc(kp)}" ${abiertos.has(kp)||q?'open':''}><summary><span class="n">${esc(P.p)}${insigniaCorea([...new Set([...P.vars.values()].filter(x=>x.e==='CEREZAS').flatMap(x=>x.csg.map(c=>c.csg)))])}</span><span class="t ${t?'':'cero'}" data-t="${esc(kp)}">${t?kg(t)+' kg':'—'}</span></summary>${filas}${selPl}${tog}</details>`}).join('')||'<p class="aviso">No hay productores para mostrar.</p>';
+      return `<details class="prod" data-p="${esc(kp)}" ${abiertos.has(kp)||q?'open':''}><summary><span class="n">${esc(P.p)}${insigniaCorea([...new Set([...P.vars.values()].filter(x=>x.e==='CEREZAS').flatMap(x=>x.csg.map(c=>c.csg)))])}</span><span class="t ${t?'':'cero'}" data-t="${esc(kp)}">${t?kg(t)+' kg':'—'}</span></summary>${filas}${selPl}${tog}<button type="button" class="falta-l" data-falta="${esc(P.p)}">¿Falta un predio o una variedad de este productor?</button></details>`}).join('')||'<p class="aviso">No hay productores para mostrar con ese filtro.</p>';
+    $('#lista').insertAdjacentHTML('beforeend','<button type="button" class="btn sec" data-falta="" style="margin-top:14px;width:100%">¿No encuentras un productor, un predio o una variedad?</button>');
     total()}
   function total(){let t=0;for(const a of val.values())t+=a.reduce((x,y)=>x+(y||0),0);$('#tot').textContent=kg(t)+' kg';return t}
   $('#lista').addEventListener('input',e=>{const i=e.target;if(i.dataset.csg!==undefined){ // cambiar entre total y por CSG borra lo ingresado en el otro modo de ese productor
-        const kp=i.dataset.csg;i.checked?abiertoCsg.add(kp):abiertoCsg.delete(kp);for(const k of [...val.keys()])if(k.startsWith(kp+'|'))val.delete(k);S.sucio=true;return pintar()}
-      if(!i.dataset.k)return;const a=val.get(i.dataset.k)||Array(dias).fill(0);a[+i.dataset.i]=num(i.value);val.set(i.dataset.k,a);S.sucio=true;
+        const kp=i.dataset.csg;i.checked?abiertoCsg.add(kp):abiertoCsg.delete(kp);for(const k of [...val.keys()])if(k.startsWith(kp+'|'))val.delete(k);S.sucio=true;borrador();return pintar()}
+      if(!i.dataset.k)return;const a=val.get(i.dataset.k)||Array(dias).fill(0);a[+i.dataset.i]=num(i.value);val.set(i.dataset.k,a);S.sucio=true;borrador();
       const kp=i.dataset.k.split('|')[0],P=arb.find(x=>clave(x.p)===kp),el=document.querySelector(`[data-t="${CSS.escape(kp)}"]`),t=totP(P);el.textContent=t?kg(t)+' kg':'—';el.classList.toggle('cero',!t);total()});
   $('#lista').addEventListener('click',e=>{const i=e.target;
-      if(i.dataset.plb!==undefined){let v=i.dataset.v;if(v==='__otra')v=may(prompt('Nombre de la planta:')||'');if(!v)return;plsP.set(i.dataset.plb,v);for(const k of [...pls.keys()])if(k.startsWith(i.dataset.plb+'|'))pls.delete(k);S.sucio=true;return pintar()}
-      const f=i.closest('[data-plf]');if(f){const ops=[...new Set([...PLANTAS,...pls.values(),...plsP.values()])],k=f.dataset.plf;pls.set(k,ops[(ops.indexOf(plDe(k))+1)%ops.length]);S.sucio=true;return pintar()}});
+      if(i.dataset.falta!==undefined){borrador();S.sucio=false;return ir('falta',{p:i.dataset.falta,vuelve:[S.vista,arg]})}
+      if(i.dataset.plb!==undefined){let v=i.dataset.v;if(v==='__otra')v=may(prompt('Nombre de la planta:')||'');if(!v)return;plsP.set(i.dataset.plb,v);for(const k of [...pls.keys()])if(k.startsWith(i.dataset.plb+'|'))pls.delete(k);S.sucio=true;borrador();return pintar()}
+      const f=i.closest('[data-plf]');if(f){const ops=[...new Set([...PLANTAS,...pls.values(),...plsP.values()])],k=f.dataset.plf;pls.set(k,ops[(ops.indexOf(plDe(k))+1)%ops.length]);S.sucio=true;borrador();return pintar()}});
   $('#lista').addEventListener('change',e=>{const i=e.target;
       if(i.dataset.k)i.value=num(i.value)?kg(num(i.value)):''});
   $('#q').oninput=pintar;if($('#esp'))$('#esp').onchange=pintar;pintar();
+  if($('#descartar'))$('#descartar').onclick=()=>{sinBorrador();S.sucio=false;ir(S.vista,arg)};
   if($('#copiar'))$('#copiar').onclick=()=>{ // llena cada fila con el bisemanal de ese día (por productor, o por predio donde esté abierto por CSG)
     if([...val.values()].some(a=>a[0])&&!confirm('Ya ingresaste kilos. ¿Reemplazarlos por los del bisemanal?'))return;val.clear();
     for(const P of arb)for(const x of P.vars.values())for(const csg of abiertoCsg.has(clave(P.p))?x.csg.map(c=>c.csg):['']){const n=ref.m.get(kf(P.p,csg,x.e,x.v));if(n)val.set(kf(P.p,csg,x.e,x.v),[Math.round(n)])}
-    S.sucio=true;pintar()};
+    S.sucio=true;borrador();pintar()};
   $('#guardar').onclick=async()=>{const filas=[];for(const P of arb)for(const x of P.vars.values())for(const csg of ['',...x.csg.map(c=>c.csg)]){const a=val.get(kf(P.p,csg,x.e,x.v));
         if(a&&a.some(n=>n>0))filas.push(dias===1?{p:P.p,csg,e:x.e,v:x.v,kg:a[0],pl:plDe(kf(P.p,csg,x.e,x.v))}:{p:P.p,csg,e:x.e,v:x.v,d:DIAS.map((_,i)=>a[i]||0)})}
     const veo=new Set(arb.map(P=>clave(P.p))),resto=S.filtro?((previo&&previo.filas)||[]).filter(f=>!veo.has(clave(f.p))):[];filas.push(...resto);
     const t=total()+resto.reduce((s,f)=>s+(dias===1?f.kg||0:(f.d||[]).reduce((x,y)=>x+(y||0),0)),0);if(!t&&!confirm('No ingresaste kilos. ¿Guardar igual, indicando que no hay cosecha?'))return;
-    const b=$('#guardar');b.disabled=true;b.textContent='Guardando…';
+    const b=$('#guardar');b.disabled=true;b.textContent='Guardando…';borrador();
     try{const dato={tipo,per,ag:S.ag,por:S.yo.correo,ts:new Date().toISOString(),total:t,filas},k=regKey(tipo,per,S.ag);
-      const id=await D.poner('AG_Registros',k,JSON.stringify(dato),previo&&previo.id);S.reg.set(k,{id,...dato});S.sucio=false;ir('inicio')}
-    catch(e){alert('No se pudo guardar: '+e.message)}finally{b.disabled=false;b.textContent='Guardar'}}}
-function vDiaria(f){formulario({titulo:'Estimación de mañana',sub:'Kilos que esperas cosechar el '+fechaLarga(deIso(f)),tipo:'D',per:f,dias:1})}
-function vBisemanal(l){const d=deIso(l);formulario({titulo:'Bisemanal',sub:'Kilos por día, semana del '+fechaLarga(d)+' al '+fechaLarga(mas(d,6)),tipo:'B',per:semIso(d),dias:7})}
+      // Se vuelve a leer SharePoint justo antes de guardar: así no se duplica el envío ni se pisa sin aviso lo que guardó otra persona
+      const actual=await D.buscar('AG_Registros',k);
+      if(actual&&String(actual.ts||'')!==String((previo&&previo.ts)||'')&&actual.por!==S.yo.correo&&
+        !confirm('Mientras tenías esta pantalla abierta, '+(/@/.test(actual.por||'')?actual.por.split('@')[0]:(actual.por||'otra persona'))+' guardó '+kg(actual.total)+' kg para este mismo envío ('+hace(actual.ts)+').\n\n¿Reemplazarlo por lo tuyo ('+kg(t)+' kg)?'))return;
+      const id=await D.poner('AG_Registros',k,JSON.stringify(dato),(actual&&actual.id)||(previo&&previo.id));S.reg.set(k,{id,...dato});S.sucio=false;sinBorrador();
+      bitacora('uso',{que:'guardar',k,total:t,filas:filas.length});ir('inicio');toast('Guardado · '+kg(t)+' kg enviados a Producción')}
+    catch(e){bitacora('error',{que:'guardar',msg:e.message,st:e.status||0});
+      alert('No se pudo guardar.\n\n'+e.message+'\n\nTus kilos NO se perdieron: quedan en este teléfono y aparecen al volver a abrir esta pantalla.')}
+    finally{b.disabled=false;b.textContent='Guardar'}}}
+function toast(t){let el=$('#toast');if(!el){el=document.createElement('div');el.id='toast';document.body.appendChild(el)}el.textContent=t;el.className='ver';clearTimeout(toast._t);toast._t=setTimeout(()=>el.className='',3500)}
+/* ---------- «No encuentro…»: busca en todo lo que está cargado en SDT y, si no está, avisa a Producción ---------- */
+function vFalta(arg){arg=arg||{};marco('No encuentro…',true,false);const todo=arbol(S.cat);
+  const duenoDe=(P,csg)=>{const as=S.asig.filter(a=>clave(a.p)===clave(P.p)),ex=as.find(a=>a.csg&&a.csg===String(csg)),ge=as.find(a=>!a.csg);return ex?ex.ag:ge?ge.ag:''};
+  $('#atras').onclick=()=>arg.vuelve?ir(arg.vuelve[0],arg.vuelve[1]):ir('inicio');
+  $('#m').innerHTML=`<p class="aviso" style="background:#f6efe4;color:var(--tinta)">Aquí está <b>todo lo que SDT tiene cargado</b>${S.catMeta&&S.catMeta.ts?' (leído el '+esc(hace(S.catMeta.ts))+')':''}: ${todo.length} productores. Busca por nombre de productor, predio, CSG o variedad.</p>
+    <div class="barra"><input type="search" id="q2" placeholder="Productor, predio, CSG, especie o variedad" value="${esc(arg.p||'')}"></div><div id="res"></div>
+    <h2>Avisar a Producción</h2><p class="aviso">Si no aparece arriba, <b>no está cargado en SDT</b> (o está inactivo). Producción tiene que crearlo en SDT; cuando lo haga, aparece solo en esta app. Mientras tanto, deja aquí el aviso con los kilos para que Producción los considere.</p>
+    <div class="formf"><label>Productor<input id="fp" value="${esc(arg.p||'')}" placeholder="Nombre del productor"></label><label>Qué falta<select id="fq"><option>Una variedad</option><option>Un predio (CSG)</option><option>El productor completo</option><option>Me falta que me lo asignen</option></select></label>
+    <label>Especie y variedad<input id="fv" placeholder="Ej: Nectarines · August Red"></label><label>CSG o predio (si lo sabes)<input id="fc" inputmode="numeric" placeholder="Ej: 155430"></label>
+    <label>Kilos y fecha, u otro comentario<input id="fk" placeholder="Ej: 8.000 kg para mañana"></label><button class="btn" id="avisar">Enviar aviso a Producción</button></div>`;
+  const pinta=()=>{const q=clave($('#q2').value);if(q.length<3){$('#res').innerHTML='<p class="aviso">Escribe al menos 3 letras o números.</p>';return}
+    const hit=todo.filter(P=>clave(P.p).includes(q)||[...P.csgs].some(c=>c.includes(q))||[...P.vars.values()].some(x=>clave(x.v).includes(q)||clave(x.e).includes(q)||x.csg.some(c=>clave(c.pr).includes(q)))).slice(0,25);
+    $('#res').innerHTML=hit.length?hit.map(P=>{const porCsg=new Map();for(const x of P.vars.values())for(const c of x.csg){if(!porCsg.has(c.csg))porCsg.set(c.csg,{pr:c.pr,vs:[]});porCsg.get(c.csg).vs.push(x.e+' '+x.v)}
+        return `<details class="prod" open><summary><span class="n">${esc(P.p)}</span></summary>${[...porCsg].map(([c,d])=>{const due=duenoDe(P,c),mio=due===S.ag||due===S.yoAg;
+          return `<div class="fila"><div class="v">CSG ${esc(c)}${d.pr?' · '+esc(d.pr):''}${P.com.get(c)?' · '+esc(P.com.get(c)):''}<small>${esc(d.vs.sort().join(' · '))}</small><small class="${mio?'':'bis'}">${mio?'Está en tu lista':due?'Lo tiene asignado '+esc(due)+'. Si te corresponde a ti, avisa abajo.':'Está en SDT pero <b>sin agrónomo asignado</b>. Avisa abajo para que Producción te lo asigne.'}</small></div></div>`}).join('')}</details>`}).join('')
+      :'<p class="aviso crit"><b>No está cargado en SDT</b> (o está inactivo). Avisa a Producción con el formulario de abajo.</p>'};
+  $('#q2').oninput=pinta;pinta();
+  $('#avisar').onclick=async()=>{const d={prod:may($('#fp').value),que:$('#fq').value,var:may($('#fv').value),csg:$('#fc').value.trim(),nota:$('#fk').value.trim()};
+    if(!d.prod){alert('Escribe el nombre del productor.');return}const b=$('#avisar');b.disabled=true;b.textContent='Enviando…';
+    const ok=await bitacora('falta',d);b.disabled=false;b.textContent='Enviar aviso a Producción';
+    if(ok){toast('Aviso enviado a Producción');arg.vuelve?ir(arg.vuelve[0],arg.vuelve[1]):ir('inicio')}else alert('No se pudo enviar el aviso (sin señal o sin acceso). Avísale a Producción por WhatsApp.')}}
+function vDiaria(f){formulario({titulo:'Estimación de mañana',sub:'Kilos que esperas cosechar el '+fechaLarga(deIso(f)),tipo:'D',per:f,dias:1,arg:f})}
+function vBisemanal(l){const d=deIso(l);formulario({titulo:'Bisemanal',sub:'Kilos por día, semana del '+fechaLarga(d)+' al '+fechaLarga(mas(d,6)),tipo:'B',per:semIso(d),dias:7,arg:l})}
 
 /* ---------- Resumen general: bisemanal y estimación diaria, día por día ---------- */
 function diasResumen(){const hoy=new Date();return [0,1,2,3,4,5,6,7].map(n=>mas(hoy,n))}
@@ -368,10 +436,23 @@ function vProd(arg){marco('Producción agrícola',false,false);const st=arg||{ta
 /* ---------- arranque ---------- */
 $('#atras').onclick=()=>ir('inicio');
 $('#salir').onclick=()=>D.salir();
+// Si algo falla sin que nadie lo atrape, se avisa en pantalla y queda en la bitácora (antes pasaba en silencio)
+addEventListener('unhandledrejection',ev=>{const m=String((ev.reason&&ev.reason.message)||ev.reason||'');bitacora('error',{que:'sin atrapar',msg:m.slice(0,300)});toast('Algo falló: '+m.slice(0,120))});
+addEventListener('error',ev=>{bitacora('error',{que:'script',msg:String(ev.message||'').slice(0,300),lin:ev.lineno||0})});
+const limpiarSesion=()=>{try{for(const st of [localStorage,sessionStorage])for(const k of Object.keys(st))if(!k.startsWith('borr|'))st.removeItem(k)}catch(e){}};
+function errorInicio(e){const m=String((e&&e.message)||e),cod=String((e&&e.errorCode)||'');bitacora('error',{que:'abrir',msg:m.slice(0,300),cod,st:(e&&e.status)||0});
+  // Inicio de sesión que quedó a medias (pasa al cerrar la app mientras Microsoft pedía la cuenta): se limpia solo, una vez
+  if(/interaction_in_progress|no_token_request_cache|state_not_found|hash_empty/i.test(cod+' '+m)&&!sessionStorage.getItem('reint')){limpiarSesion();sessionStorage.setItem('reint','1');return location.reload()}
+  $('#m').innerHTML='<p class="aviso crit"><b>No se pudo abrir la app.</b><br>'+esc(m)+'</p><p class="aviso">Tus kilos sin guardar no se pierden: quedan en este teléfono.</p>'+
+    '<button class="btn" id="reint" style="width:100%;margin-bottom:10px">Reintentar</button><button class="btn sec" id="reentrar" style="width:100%">Cerrar sesión y entrar de nuevo</button>'+
+    '<p class="pied">App v'+VERSION+' · si sigue fallando, manda una foto de esta pantalla a Producción.</p>';
+  $('#reint').onclick=()=>location.reload();$('#reentrar').onclick=()=>{limpiarSesion();location.reload()}}
 (async()=>{try{
-    if(!(await D.sesion())){$('#m').innerHTML='<p style="text-align:center;margin-top:40px"><button class="btn" id="entrar">Entrar</button></p><p style="text-align:center;color:var(--suave);font-size:14px;padding:0 24px">Con tu correo de C&L. Si eres de otra empresa, con el correo al que te llegó la invitación.</p>';$('#entrar').onclick=()=>D.entrar();return}
-    await cargar();ir('inicio')
-  }catch(e){$('#m').innerHTML='<p class="aviso crit">No se pudo abrir la app: '+esc(e.message)+'</p>'}})();
+    try{for(const k of Object.keys(localStorage))if(k.startsWith('borr|')){const b=J(localStorage.getItem(k),null);if(!b||Date.now()-new Date(b.ts)>10*864e5)localStorage.removeItem(k)}}catch(e){}
+    if(!(await D.sesion())){$('#m').innerHTML='<p style="text-align:center;margin-top:40px"><button class="btn" id="entrar">Entrar</button></p><p style="text-align:center;color:var(--suave);font-size:14px;padding:0 24px">Con tu correo de C&L. Si eres de otra empresa, con el correo al que te llegó la invitación.</p><p class="pied">App v'+VERSION+'</p>';$('#entrar').onclick=()=>D.entrar().catch(errorInicio);return}
+    await cargar();try{sessionStorage.removeItem('reint')}catch(e){}
+    bitacora('uso',{que:'abrir',rol:S.rol||'',lineas:S.ag?misFilas(S.ag).length:0,ua:navigator.userAgent.slice(0,120)});ir('inicio')
+  }catch(e){errorInicio(e)}})();
 </script>
 </body>
 </html>
