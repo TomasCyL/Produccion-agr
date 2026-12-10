@@ -73,13 +73,13 @@ td.num,th.num{text-align:right;white-space:nowrap} tr.sub td{background:#f6efe4;
 <footer id="pie" hidden><div class="tot">Total<b id="tot">0 kg</b></div><button class="btn" id="guardar">Guardar</button></footer>
 <script>
 "use strict";
-/* Estimaciones Agrónomos C&L — v2.0. Una sola página: el agrónomo ingresa la estimación del día siguiente y el bisemanal
+/* Estimaciones Agrónomos C&L — v2.1. Una sola página: el agrónomo ingresa la estimación del día siguiente y el bisemanal
    desde el celular; Producción ve el consolidado y quién falta. Datos en listas de SharePoint del sitio Producción Agrícola. */
 const CFG={clientId:'10fd9db5-58cc-4b64-b3a9-ad33ab097b51',tenantId:'5946134b-9789-4d13-86c4-e01684301b6a',scopes:['Sites.ReadWrite.All','User.Read'],
   sitio:'https://cylfruit.sharepoint.com/sites/ProduccinAgrcola'};
 // lista → columna con el JSON. AG_Asignaciones es la del Mantenedor de Agrónomos (columnas Agronomo, NombreComercial, CSG).
 const LISTAS={AG_Catalogo:'Valor',AG_Registros:'Valor',AG_Config:'Valor'};
-const VERSION='2.0';
+const VERSION='2.1';
 const DEMO=/[?&]demo\b/.test(location.search);
 const DIAS=['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'];
 const J=(t,d)=>{try{return t?JSON.parse(t):d}catch(e){return d}};
@@ -264,12 +264,13 @@ function vInicio(){if(!S.rol)return vQuien();if(S.rol==='produccion')return vPro
   if(sv.size&&!propios&&S.ag===S.yoAg){S.ag=[...sv.keys()].sort()[0];S.filtro=sv.get(S.ag)}   // supervisor sin productores propios: parte en el primero que supervisa
   marco('Estimaciones',false,false);
   const hoy=new Date(),man=mas(hoy,1),s0=lunes(hoy),s1=mas(s0,7);
-  const d=reg('D',iso(man),S.ag),b0=reg('B',semIso(s0),S.ag),b1=reg('B',semIso(s1),S.ag);
+  const d=reg('D',iso(man),S.ag),dH=reg('D',iso(hoy),S.ag),b0=reg('B',semIso(s0),S.ag),b1=reg('B',semIso(s1),S.ag);
   const chip=(r,txt)=>r?`<span class="chip ok">Enviado · ${kg(r.total)} kg</span>`:`<span class="chip falta">${txt}</span>`;
   const manI=iso(man),selSup=sv.size?`<div class="aviso" style="background:#f6efe4;color:var(--tinta)"><b>Supervisión</b> · estoy viendo y cargando por:<select id="como" style="display:block;width:100%;margin-top:6px;padding:10px;border:1px solid var(--linea);border-radius:8px;background:#fff;font:inherit">${propios?`<option value="">Mis productores (${esc(S.yoAg)})</option>`:''}${[...sv.keys()].sort().map(a=>`<option value="${esc(a)}"${a===S.ag?' selected':''}>${esc(a)} · ${reg('D',manI,a)?'mañana enviada':'mañana falta'}</option>`).join('')}</select></div>`:'';
   $('#m').innerHTML=selSup+(S.cat.length?'':'<p class="aviso crit">Todavía no está publicado el catálogo de productores. Avísale a Producción.</p>')+
     (misFilas(S.ag).length||!S.cat.length?'':'<p class="aviso">No tienes productores asignados. Avísale a Producción para que te los asigne.</p>')+
     `<button class="grande" id="bD"><b>Estimación de mañana</b><span>${esc(fechaLarga(man))}</span><br>${chip(d,'Falta enviar')}</button>
+     <button class="grande" id="bH"><b>Estimación de hoy</b><span>${esc(fechaLarga(hoy))} · para completarla o corregirla</span><br>${chip(dH,'No se envió')}</button>
      <button class="grande" id="bB0"><b>Bisemanal · esta semana</b><span>Semana del ${esc(fechaLarga(s0))}</span><br>${chip(b0,'Sin cargar')}</button>
      <button class="grande" id="bB1"><b>Bisemanal · próxima semana</b><span>Semana del ${esc(fechaLarga(s1))}</span><br>${chip(b1,'Sin cargar')}</button>
      <button class="grande" id="bR" style="border-left-color:var(--vino)"><b>Resumen general</b><span>Lo que tengo en el bisemanal y lo que he enviado, día por día</span></button>
@@ -278,7 +279,7 @@ function vInicio(){if(!S.rol)return vQuien();if(S.rol==='produccion')return vPro
   $('#bF').onclick=()=>ir('falta');
   $('#bR').onclick=()=>ir('resumen');
   if($('#como'))$('#como').onchange=e=>{const a=e.target.value;S.ag=a||S.yoAg;S.filtro=a?sv.get(a):null;vInicio()};
-  $('#bD').onclick=()=>ir('diaria',iso(man));$('#bB0').onclick=()=>ir('bisemanal',iso(s0));$('#bB1').onclick=()=>ir('bisemanal',iso(s1))}
+  $('#bD').onclick=()=>ir('diaria',iso(man));$('#bH').onclick=()=>ir('diaria',iso(hoy));$('#bB0').onclick=()=>ir('bisemanal',iso(s0));$('#bB1').onclick=()=>ir('bisemanal',iso(s1))}
 
 // Formulario común. dias=1 → un kilo por fila (estimación diaria); dias=7 → un kilo por día (bisemanal)
 let PLANTAS=['LOS ROBLES','UNIFRUTTI LINDEROS'];   // plantas de proceso; la primera es la que va por defecto
@@ -342,7 +343,7 @@ function formulario({titulo,sub,tipo,per,dias,arg}){marco(titulo,true,true);
       if(actual&&String(actual.ts||'')!==String((previo&&previo.ts)||'')&&actual.por!==S.yo.correo&&
         !confirm('Mientras tenías esta pantalla abierta, '+(/@/.test(actual.por||'')?actual.por.split('@')[0]:(actual.por||'otra persona'))+' guardó '+kg(actual.total)+' kg para este mismo envío ('+hace(actual.ts)+').\n\n¿Reemplazarlo por lo tuyo ('+kg(t)+' kg)?'))return;
       const id=await D.poner('AG_Registros',k,JSON.stringify(dato),(actual&&actual.id)||(previo&&previo.id));S.reg.set(k,{id,...dato});S.sucio=false;sinBorrador();
-      bitacora('uso',{que:'guardar',k,total:t,filas:filas.length});ir('inicio');toast('Guardado · '+kg(t)+' kg enviados a Producción')}
+      bitacora(tipo==='D'&&per===iso(new Date())?'correccion':'uso',{que:'guardar',k,total:t,antes:previo?previo.total:null,filas:filas.length});ir('inicio');toast('Guardado · '+kg(t)+' kg enviados a Producción')}
     catch(e){bitacora('error',{que:'guardar',msg:e.message,st:e.status||0});
       alert('No se pudo guardar.\n\n'+e.message+'\n\nTus kilos NO se perdieron: quedan en este teléfono y aparecen al volver a abrir esta pantalla.')}
     finally{b.disabled=false;b.textContent='Guardar'}}}
@@ -368,7 +369,7 @@ function vFalta(arg){arg=arg||{};marco('No encuentro…',true,false);const todo=
     if(!d.prod){alert('Escribe el nombre del productor.');return}const b=$('#avisar');b.disabled=true;b.textContent='Enviando…';
     const ok=await bitacora('falta',d);b.disabled=false;b.textContent='Enviar aviso a Producción';
     if(ok){toast('Aviso enviado a Producción');arg.vuelve?ir(arg.vuelve[0],arg.vuelve[1]):ir('inicio')}else alert('No se pudo enviar el aviso (sin señal o sin acceso). Avísale a Producción por WhatsApp.')}}
-function vDiaria(f){formulario({titulo:'Estimación de mañana',sub:'Kilos que esperas cosechar el '+fechaLarga(deIso(f)),tipo:'D',per:f,dias:1,arg:f})}
+function vDiaria(f){const esHoy=f===iso(new Date());formulario({titulo:esHoy?'Estimación de hoy':'Estimación de mañana',sub:(esHoy?'Corrección de hoy: kilos que se cosechan el ':'Kilos que esperas cosechar el ')+fechaLarga(deIso(f))+(esHoy?'. Producción ya pudo haber enviado el consolidado de hoy: después de guardar, avísale del cambio':''),tipo:'D',per:f,dias:1,arg:f})}
 function vBisemanal(l){const d=deIso(l);formulario({titulo:'Bisemanal',sub:'Kilos por día, semana del '+fechaLarga(d)+' al '+fechaLarga(mas(d,6)),tipo:'B',per:semIso(d),dias:7,arg:l})}
 
 /* ---------- Resumen general: bisemanal y estimación diaria, día por día ---------- */
